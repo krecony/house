@@ -1,0 +1,178 @@
+# Dutch Housing Webscraper
+
+A Python webscraper that monitors Dutch housing websites and sends Discord notifications when new listings appear.
+
+## Supported Websites
+
+- **Pararius** (pararius.com) - Rental apartments and houses
+- **Kamernet** (kamernet.nl) - Rooms, studios, and apartments
+
+## Features
+
+- 🏠 Monitors multiple housing websites for new listings
+- 🤖 Discord bot integration for real-time notifications
+- 📍 Rich embeds with location, price, area, and images
+- ⚙️ Configurable search filters (city, price range, area)
+- 🔄 Automatic scraping at configurable intervals
+- 🧩 Modular design - easily add new website scrapers
+
+## Setup
+
+### 1. Create Discord Bot
+
+1. Go to [Discord Developer Portal](https://discord.com/developers/applications)
+2. Click "New Application" and give it a name
+3. Go to "Bot" section and click "Add Bot"
+4. Copy the bot token
+5. Enable "Message Content Intent" under Privileged Gateway Intents
+6. Go to "OAuth2" → "URL Generator"
+   - Select scopes: `bot`
+   - Select permissions: `Send Messages`, `Embed Links`, `Read Message History`
+7. Copy the generated URL and open it to invite the bot to your server
+8. Get your channel ID (Enable Developer Mode in Discord settings, right-click channel → Copy ID)
+
+### 2. Configure Environment
+
+```bash
+# Copy the example environment file
+cp .env.example .env
+
+# Edit .env with your credentials
+nano .env
+```
+
+Required settings:
+- `DISCORD_TOKEN`: Your bot token from step 1
+- `DISCORD_CHANNEL_ID`: The channel ID where notifications will be sent
+
+### 3. Install Dependencies
+
+Using nix (recommended):
+```bash
+nix develop
+```
+
+Or using pip:
+```bash
+pip install -e .
+```
+
+### 4. Run
+
+```bash
+# Run the Discord bot
+house-scraper
+
+# Or test scraping without Discord
+house-scraper --test
+
+# With custom filters
+house-scraper --city amsterdam --max-price 1500
+```
+
+## Usage
+
+### Command Line Options
+
+```
+house-scraper [OPTIONS]
+
+Options:
+  --test              Run scrapers once and print results (no Discord)
+  --init              Create .env.example template file
+  --city TEXT         City to search (e.g., amsterdam, rotterdam)
+  --min-price INT     Minimum price filter
+  --max-price INT     Maximum price filter
+  --min-area INT      Minimum area in m²
+  --interval INT      Scrape interval in seconds
+  --log-level LEVEL   Logging level (DEBUG, INFO, WARNING, ERROR)
+```
+
+### Discord Commands
+
+Once the bot is running, use these commands in Discord:
+
+| Command | Description |
+|---------|-------------|
+| `!house status` | Check bot status and active scrapers |
+| `!house scrape` | Manually trigger a scrape |
+| `!house start` | Start automatic scraping |
+| `!house stop` | Stop automatic scraping |
+| `!house help_house` | Show available commands |
+
+## Adding New Scrapers
+
+The project uses a modular design that makes adding new websites easy:
+
+1. Create a new file in `src/house_scraper/scrapers/` (e.g., `funda.py`)
+2. Inherit from `BaseScraper`
+3. Implement required methods
+
+Example:
+
+```python
+from house_scraper.scrapers.base import BaseScraper
+from house_scraper.models import HousingListing
+
+class FundaScraper(BaseScraper):
+    name = "funda"
+    base_url = "https://www.funda.nl"
+
+    def get_search_url(self, city: str = "", **kwargs) -> str:
+        # Build your search URL
+        return f"{self.base_url}/en/huur/{city or 'nederland'}/"
+
+    def parse_listings(self, soup) -> list[HousingListing]:
+        listings = []
+        # Parse the HTML and extract listings
+        for element in soup.select(".search-result"):
+            listing = HousingListing(
+                id=self.generate_id(element.get("data-id")),
+                title=element.select_one("h2").text,
+                url=element.select_one("a")["href"],
+                source=self.name,
+                location=element.select_one(".location").text,
+                price=element.select_one(".price").text,
+            )
+            listings.append(listing)
+        return listings
+```
+
+4. Register the scraper in `src/house_scraper/scrapers/__init__.py`
+5. Add it to `get_scrapers()` in `main.py`
+
+## Project Structure
+
+```
+src/house_scraper/
+├── __init__.py           # Package init
+├── main.py               # Entry point
+├── config.py             # Configuration settings
+├── models.py             # Data models
+├── bot.py                # Discord bot
+└── scrapers/
+    ├── __init__.py       # Scraper exports
+    ├── base.py           # Base scraper class
+    ├── pararius.py       # Pararius scraper
+    └── kamernet.py       # Kamernet scraper
+```
+
+## Configuration Options
+
+| Environment Variable | Description | Default |
+|---------------------|-------------|---------|
+| `DISCORD_TOKEN` | Discord bot token | (required) |
+| `DISCORD_CHANNEL_ID` | Channel for notifications | (required) |
+| `DISCORD_GUILD_ID` | Server ID (optional) | - |
+| `SCRAPE_INTERVAL_SECONDS` | Time between scrapes | 300 |
+| `REQUEST_TIMEOUT` | HTTP request timeout | 30.0 |
+| `MAX_RETRIES` | Retry attempts | 3 |
+| `DEFAULT_CITY` | Default city filter | - |
+| `MIN_PRICE` | Minimum price | - |
+| `MAX_PRICE` | Maximum price | - |
+| `MIN_AREA` | Minimum area (m²) | - |
+| `LOG_LEVEL` | Logging verbosity | INFO |
+
+## License
+
+MIT

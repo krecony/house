@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.git/
+.gitignore
+*.md
+.env
+.env.*
+*.egg-info/
+dist/
+build/
+.mypy_cache/
+.pytest_cache/
+flake.nix
+flake.lock

@@ -13,6 +13,33 @@ from house_scraper.scrapers.base import BaseScraper
 
 logger = logging.getLogger(__name__)
 
+# Pararius-specific browser headers that pass their bot filter
+_PARARIUS_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/124.0.0.0 Safari/537.36"
+    ),
+    "Accept": (
+        "text/html,application/xhtml+xml,application/xml;"
+        "q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,"
+        "application/signed-exchange;v=b3;q=0.7"
+    ),
+    "Accept-Language": "nl-NL,nl;q=0.9,en-US;q=0.8,en;q=0.7",
+    "Accept-Encoding": "gzip, deflate, br",
+    "Sec-Ch-Ua": '"Chromium";v="124", "Google Chrome";v="124", "Not-A.Brand";v="99"',
+    "Sec-Ch-Ua-Mobile": "?0",
+    "Sec-Ch-Ua-Platform": '"Windows"',
+    "Sec-Fetch-Dest": "document",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Site": "none",
+    "Sec-Fetch-User": "?1",
+    "Upgrade-Insecure-Requests": "1",
+    "Cache-Control": "max-age=0",
+    "DNT": "1",
+    "Connection": "keep-alive",
+}
+
 
 class ParariusScraper(BaseScraper):
     """Scraper for Pararius.com housing listings."""
@@ -22,6 +49,66 @@ class ParariusScraper(BaseScraper):
     
     # Rate limiting for detail page fetches
     detail_fetch_delay = 0.5  # seconds between detail page fetches
+
+    async def fetch_listings(self, **kwargs) -> list[HousingListing]:
+        """Fetch listings using a headless Playwright browser to bypass bot detection."""
+        from playwright.async_api import async_playwright
+
+        url = self.get_search_url(**kwargs)
+        logger.info("%s Scraping %s (via Playwright)", self.log_prefix, url)
+
+        for attempt in range(self.max_retries):
+            try:
+                async with async_playwright() as p:
+                    # Launch a Chromium browser with stealthy arguments
+                    browser = await p.chromium.launch(
+                        headless=True,
+                        args=["--disable-blink-features=AutomationControlled"]
+                    )
+                    # Create a context that mimics a real user
+                    context = await browser.new_context(
+                        user_agent=_PARARIUS_HEADERS["User-Agent"],
+                        viewport={"width": 1920, "height": 1080},
+                        locale="nl-NL",
+                        color_scheme="dark",
+                    )
+                    page = await context.new_page()
+
+                    # Step 1: session warmup
+                    warmup_url = f"{self.base_url}/apartments/nederland"
+                    logger.debug("%s Warming up session at %s", self.log_prefix, warmup_url)
+                    await page.goto(warmup_url, wait_until="domcontentloaded", timeout=self.timeout * 1000)
+                    await asyncio.sleep(1.5)
+
+                    # Step 2: actual search page
+                    logger.debug("%s Navigating to target %s", self.log_prefix, url)
+                    response = await page.goto(url, wait_until="domcontentloaded", timeout=self.timeout * 1000)
+
+                    if response and response.status in (403, 404):
+                        logger.warning("%s Playwright got HTTP %s", self.log_prefix, response.status)
+                    else:
+                        # Wait a bit for dynamic content / anti-bot challenges to settle
+                        await page.wait_for_timeout(2000)
+                        html = await page.content()
+                        logger.info("%s Fetched %d bytes via Playwright", self.log_prefix, len(html))
+                        
+                        soup = BeautifulSoup(html, "lxml")
+                        listings = self.parse_listings(soup)
+                        
+                        await browser.close()
+                        if listings:
+                            return listings
+                        
+                    await browser.close()
+
+            except Exception as exc:
+                logger.error("%s Playwright error on attempt %d: %s", self.log_prefix, attempt + 1, exc)
+
+            if attempt < self.max_retries - 1:
+                await asyncio.sleep(self.retry_delay)
+
+        logger.error("%s Failed after %d attempts", self.log_prefix, self.max_retries)
+        return []
 
     def _format_price(self, amount_text: str, context_text: str = "") -> str:
         """Format price as €X/m (incl.) or €X/m (excl.)."""
@@ -633,44 +720,31 @@ class ParariusScraper(BaseScraper):
         return None
 
     async def scrape(self, **kwargs) -> list[HousingListing]:
+        """Perform scraping: fetch → filter new → enrich with detail pages.
+
+        Uses the base-class ``fetch_listings`` + ``filter_new_listings`` pair
+        so that seen-ID state is managed in one place and persisted correctly
+        by the bot's cache layer.
         """
-        Perform the scraping and return new listings.
-        
-        Fetches detail pages to get availability information.
-        """
-        url = self.get_search_url(**kwargs)
-        logger.info(f"{self.log_prefix} Scraping {url}")
+        listings = await self.fetch_listings(**kwargs)
 
-        html = await self.fetch_page(url)
-        if not html:
-            logger.warning(f"{self.log_prefix} Failed to fetch page")
-            return []
-
-        logger.info(f"{self.log_prefix} Fetched {len(html)} bytes")
-        soup = BeautifulSoup(html, "lxml")
-        listings = self.parse_listings(soup)
-
-        # Filter out already seen listings
-        new_listings = []
-        for listing in listings:
-            if listing.id not in self._seen_ids:
-                self._seen_ids.add(listing.id)
-                new_listings.append(listing)
+        new_listings = self.filter_new_listings(listings)
 
         logger.info(
-            f"{self.log_prefix} Found {len(listings)} listings, "
-            f"{len(new_listings)} are new"
+            "%s Found %d listings, %d are new",
+            self.log_prefix,
+            len(listings),
+            len(new_listings),
         )
-        
-        # Enrich new listings with detail page info
-        if new_listings:
-            logger.info(f"{self.log_prefix} Fetching details for {len(new_listings)} listings...")
-            enriched = []
-            for listing in new_listings:
-                enriched_listing = await self.enrich_listing(listing)
-                enriched.append(enriched_listing)
-                # Rate limiting
-                await asyncio.sleep(self.detail_fetch_delay)
-            return enriched
-        
-        return new_listings
+
+        if not new_listings:
+            return new_listings
+
+        # Enrich new listings with detail-page data (availability, exact price)
+        logger.info("%s Fetching detail pages for %d new listings…", self.log_prefix, len(new_listings))
+        enriched: list[HousingListing] = []
+        for listing in new_listings:
+            enriched_listing = await self.enrich_listing(listing)
+            enriched.append(enriched_listing)
+            await asyncio.sleep(self.detail_fetch_delay)
+        return enriched

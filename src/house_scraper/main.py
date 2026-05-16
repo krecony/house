@@ -8,7 +8,14 @@ from pathlib import Path
 
 from house_scraper.bot import ScraperPipeline, normalize_city_query, run_bot
 from house_scraper.config import Settings, create_env_template, get_settings
-from house_scraper.scrapers import BaseScraper, KamernetScraper, ParariusScraper
+from house_scraper.scrapers import (
+    BaseScraper,
+    KamernetScraper,
+    ParariusScraper,
+    HousingAnywhereScraper,
+    HuurwoningenScraper,
+    HuurzoneScraper,
+)
 
 
 def setup_logging(level: str = "INFO"):
@@ -20,7 +27,6 @@ def setup_logging(level: str = "INFO"):
             logging.StreamHandler(sys.stdout),
         ],
     )
-
     # Reduce noise from httpx and discord.py
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("discord").setLevel(logging.WARNING)
@@ -28,17 +34,35 @@ def setup_logging(level: str = "INFO"):
 
 
 def get_scrapers(settings: Settings, instance_prefix: str) -> list[BaseScraper]:
-    """Initialize all scrapers."""
+    """Initialize all active scrapers for a pipeline.
+
+    All four scrapers are enabled by default.  Comment out any you don't need
+    or add a feature-flag via an env variable if you want fine-grained control.
+    """
+    common = dict(
+        timeout=settings.request_timeout,
+        max_retries=settings.max_retries,
+    )
     return [
-        ParariusScraper(
-            timeout=settings.request_timeout,
-            max_retries=settings.max_retries,
-            instance_name=f"{instance_prefix}-pararius",
-        ),
         KamernetScraper(
-            timeout=settings.request_timeout,
-            max_retries=settings.max_retries,
+            **common,
             instance_name=f"{instance_prefix}-kamernet",
+        ),
+        # ParariusScraper(
+        #     **common,
+        #     instance_name=f"{instance_prefix}-pararius",
+        # ),
+        # HousingAnywhereScraper(
+        #     **common,
+        #     instance_name=f"{instance_prefix}-housinganywhere",
+        # ),
+        # HuurwoningenScraper(
+        #     **common,
+        #     instance_name=f"{instance_prefix}-huurwoningen",
+        # ),
+        HuurzoneScraper(
+            **common,
+            instance_name=f"{instance_prefix}-huurzone",
         ),
     ]
 
@@ -47,7 +71,6 @@ def parse_secondary_cities(raw_cities: str) -> list[str]:
     """Parse comma-separated city list for secondary pipeline."""
     if not raw_cities:
         return []
-
     normalized: list[str] = []
     for city in raw_cities.split(","):
         city_value = normalize_city_query(city)
@@ -89,7 +112,7 @@ async def run_once(settings: Settings):
     """Run scrapers once and print results (for testing)."""
     scrapers = get_scrapers(settings, instance_prefix="test")
 
-    search_params = {}
+    search_params: dict = {}
     if settings.default_city:
         search_params["city"] = settings.default_city
     if settings.min_price:
@@ -103,36 +126,30 @@ async def run_once(settings: Settings):
 
     for scraper in scrapers:
         print(f"\n{'='*60}")
-        print(f"Scraping {scraper.name}...")
+        print(f"Scraping {scraper.name} ({scraper.instance_name})…")
         print(f"{'='*60}")
-
         try:
             listings = await scraper.scrape(**search_params)
-
             if not listings:
-                print("No listings found.")
+                print("No new listings found.")
                 continue
-
-            for listing in listings[:5]:  # Show first 5
+            for listing in listings[:5]:
                 print(f"\n📍 {listing.title}")
-                print(f"   Location: {listing.location}")
-                print(f"   Price: {listing.price}")
+                print(f"   Location : {listing.location}")
+                print(f"   Price    : {listing.price}")
                 if listing.area:
-                    print(f"   Area: {listing.area}")
+                    print(f"   Area     : {listing.area}")
                 if listing.bedrooms is not None:
-                    print(f"   Bedrooms: {listing.bedrooms}")
+                    print(f"   Bedrooms : {listing.bedrooms}")
                 if listing.rental_period:
-                    print(f"   Rental Period: {listing.rental_period}")
-                distance = listing.distance_to_campus
-                if distance is not None:
-                    print(f"   Distance to TU Delft: {distance} km")
-                print(f"   URL: {listing.url}")
-
+                    print(f"   Period   : {listing.rental_period}")
+                if listing.furnished:
+                    print(f"   Interior : {listing.furnished}")
+                print(f"   URL      : {listing.url}")
             if len(listings) > 5:
-                print(f"\n... and {len(listings) - 5} more listings")
-
-        except Exception as e:
-            print(f"Error: {e}")
+                print(f"\n… and {len(listings) - 5} more listings")
+        except Exception as exc:
+            print(f"Error: {exc}")
 
 
 def main():
@@ -142,60 +159,20 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  # Run the Discord bot
-  house-scraper
-
-  # Test scraping without Discord
-  house-scraper --test
-
-  # Create .env template
-  house-scraper --init
-
-  # Specify custom city
-  house-scraper --city amsterdam --max-price 1500
+  house-scraper               # Run the Discord bot
+  house-scraper --test        # Test scraping without Discord
+  house-scraper --init        # Create .env template
+  house-scraper --city delft --max-price 1500
         """,
     )
-
-    parser.add_argument(
-        "--test",
-        action="store_true",
-        help="Run scrapers once and print results (no Discord)",
-    )
-    parser.add_argument(
-        "--init",
-        action="store_true",
-        help="Create .env.example template file",
-    )
-    parser.add_argument(
-        "--city",
-        type=str,
-        help="City to search (overrides DEFAULT_CITY)",
-    )
-    parser.add_argument(
-        "--min-price",
-        type=int,
-        help="Minimum price filter",
-    )
-    parser.add_argument(
-        "--max-price",
-        type=int,
-        help="Maximum price filter",
-    )
-    parser.add_argument(
-        "--min-area",
-        type=int,
-        help="Minimum area in m²",
-    )
-    parser.add_argument(
-        "--min-bedrooms",
-        type=int,
-        help="Minimum number of bedrooms",
-    )
-    parser.add_argument(
-        "--interval",
-        type=int,
-        help="Scrape interval in seconds",
-    )
+    parser.add_argument("--test", action="store_true", help="Run scrapers once and print results (no Discord)")
+    parser.add_argument("--init", action="store_true", help="Create .env.example template file")
+    parser.add_argument("--city", type=str, help="City to search (overrides DEFAULT_CITY)")
+    parser.add_argument("--min-price", type=int, help="Minimum price filter")
+    parser.add_argument("--max-price", type=int, help="Maximum price filter")
+    parser.add_argument("--min-area", type=int, help="Minimum area in m²")
+    parser.add_argument("--min-bedrooms", type=int, help="Minimum number of bedrooms")
+    parser.add_argument("--interval", type=int, help="Scrape interval in seconds")
     parser.add_argument(
         "--log-level",
         type=str,
@@ -203,10 +180,8 @@ Examples:
         default="INFO",
         help="Logging level",
     )
-
     args = parser.parse_args()
 
-    # Handle --init
     if args.init:
         env_path = Path(".env.example")
         create_env_template(str(env_path))
@@ -214,7 +189,6 @@ Examples:
         print("Copy to .env and fill in your Discord credentials.")
         return
 
-    # Load settings
     settings = get_settings()
 
     # Override settings from CLI args
@@ -236,13 +210,11 @@ Examples:
     setup_logging(settings.log_level)
     logger = logging.getLogger(__name__)
 
-    # Handle --test mode
     if args.test:
         logger.info("Running in test mode (no Discord)")
         asyncio.run(run_once(settings))
         return
 
-    # Run the Discord bot
     if not settings.discord_token:
         print("Error: DISCORD_TOKEN not set!")
         print("Run 'house-scraper --init' to create .env.example template.")
@@ -253,15 +225,15 @@ Examples:
         print("Run 'house-scraper --init' to create .env.example template.")
         sys.exit(1)
 
-    logger.info("Starting housing bot...")
+    logger.info("Starting housing bot…")
     pipelines = get_pipelines(settings)
 
     try:
         asyncio.run(run_bot(settings, pipelines))
     except KeyboardInterrupt:
-        logger.info("Shutting down...")
-    except Exception as e:
-        logger.error(f"Fatal error: {e}")
+        logger.info("Shutting down…")
+    except Exception as exc:
+        logger.error(f"Fatal error: {exc}")
         sys.exit(1)
 
 

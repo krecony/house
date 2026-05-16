@@ -168,6 +168,35 @@ class BaseScraper(ABC):
         logger.error(f"{self.log_prefix} Failed to fetch {url} after {self.max_retries} attempts")
         return None
 
+    async def fetch_listings(self, **kwargs) -> list[HousingListing]:
+        """
+        Fetch the current listings without applying seen-ID filtering.
+
+        Args:
+            **kwargs: Search parameters to pass to get_search_url
+
+        Returns:
+            List of current HousingListing objects
+        """
+        url = self.get_search_url(**kwargs)
+        logger.info(f"{self.log_prefix} Scraping {url}")
+
+        html = await self.fetch_page(url)
+        if not html:
+            return []
+
+        soup = BeautifulSoup(html, "lxml")
+        return self.parse_listings(soup)
+
+    def filter_new_listings(self, listings: list[HousingListing]) -> list[HousingListing]:
+        """Return only unseen listings and mark them as seen."""
+        new_listings = []
+        for listing in listings:
+            if listing.id not in self._seen_ids:
+                self._seen_ids.add(listing.id)
+                new_listings.append(listing)
+        return new_listings
+
     async def scrape(self, **kwargs) -> list[HousingListing]:
         """
         Perform the scraping and return new listings.
@@ -178,22 +207,9 @@ class BaseScraper(ABC):
         Returns:
             List of new HousingListing objects (not seen before)
         """
-        url = self.get_search_url(**kwargs)
-        logger.info(f"{self.log_prefix} Scraping {url}")
+        listings = await self.fetch_listings(**kwargs)
 
-        html = await self.fetch_page(url)
-        if not html:
-            return []
-
-        soup = BeautifulSoup(html, "lxml")
-        listings = self.parse_listings(soup)
-
-        # Filter out already seen listings
-        new_listings = []
-        for listing in listings:
-            if listing.id not in self._seen_ids:
-                self._seen_ids.add(listing.id)
-                new_listings.append(listing)
+        new_listings = self.filter_new_listings(listings)
 
         logger.info(
             f"{self.log_prefix} Found {len(listings)} listings, "

@@ -63,6 +63,9 @@ class KamernetScraper(BaseScraper):
         # Build query parameters
         params = {}
 
+        if city:
+            params["radius"] = 1
+
         if min_price:
             params["minRent"] = min_price
         if max_price:
@@ -110,7 +113,7 @@ class KamernetScraper(BaseScraper):
                     unique_elements.append(elem)
 
         listing_elements = unique_elements
-        logger.debug(f"Found {len(listing_elements)} listing elements")
+        logger.debug(f"{self.log_prefix} Found {len(listing_elements)} listing elements")
 
         for element in listing_elements:
             try:
@@ -118,17 +121,21 @@ class KamernetScraper(BaseScraper):
                 price_value = self._extract_price_value(element)
                 if price_value:
                     if self._max_price_filter and price_value > self._max_price_filter:
-                        logger.debug(f"Skipping listing with price {price_value} > {self._max_price_filter}")
+                        logger.debug(
+                            f"{self.log_prefix} Skipping listing with price {price_value} > {self._max_price_filter}"
+                        )
                         continue
                     if self._min_price_filter and price_value < self._min_price_filter:
-                        logger.debug(f"Skipping listing with price {price_value} < {self._min_price_filter}")
+                        logger.debug(
+                            f"{self.log_prefix} Skipping listing with price {price_value} < {self._min_price_filter}"
+                        )
                         continue
                 
                 listing = self._parse_listing_element(element)
                 if listing:
                     listings.append(listing)
             except Exception as e:
-                logger.warning(f"Error parsing listing element: {e}")
+                logger.warning(f"{self.log_prefix} Error parsing listing element: {e}")
                 continue
 
         return listings
@@ -162,9 +169,9 @@ class KamernetScraper(BaseScraper):
         location = self._extract_location(element)
         price = self._extract_price(element)
         area = self._extract_area(element)
+        bedrooms = self._extract_bedrooms(element)
         image_url = self._extract_image(element)
         property_type = self._extract_property_type(element, url)
-        available_from = self._extract_available_from(element)
         rental_period = self._extract_rental_period(element)
         furnished = self._extract_furnished(element)
         
@@ -179,9 +186,9 @@ class KamernetScraper(BaseScraper):
             location=location or "Netherlands",
             price=price or "Price on request",
             area=area,
+            bedrooms=bedrooms,
             image_url=image_url,
             property_type=property_type,
-            available_from=available_from,
             rental_period=rental_period,
             furnished=furnished,
         )
@@ -230,12 +237,23 @@ class KamernetScraper(BaseScraper):
 
     def _extract_price(self, element) -> Optional[str]:
         """Extract price from listing element."""
-        # Kamernet uses h5 for price
+        all_text = element.get_text(" ", strip=True)
+
+        def format_price(price_value: str, context: str) -> str:
+            normalized_value = price_value.replace(" ", "")
+            context_lower = context.lower()
+            if "incl" in context_lower:
+                return f"{normalized_value}/m (incl.)"
+            if "excl" in context_lower:
+                return f"{normalized_value}/m (excl.)"
+            return f"{normalized_value}/m"
+
+        # Kamernet typically uses h5 for amount and neighboring text for utilities
         price_elem = element.select_one("[class*='h5']")
         if price_elem:
             price_text = price_elem.get_text(strip=True)
             if "€" in price_text:
-                return price_text + "/month"
+                return format_price(price_text, all_text)
         
         # Alternative selectors
         selectors = ["[class*='price']", "[class*='rent']"]
@@ -244,13 +262,12 @@ class KamernetScraper(BaseScraper):
             if price_elem:
                 price_text = price_elem.get_text(strip=True)
                 if price_text and "€" in price_text:
-                    return price_text
+                    return format_price(price_text, all_text)
 
         # Try to find price pattern in text
-        all_text = element.get_text()
-        price_match = re.search(r"€\s*(\d+(?:[.,]\d+)?)", all_text)
+        price_match = re.search(r"€\s*(\d+(?:[.,]\d+)*)", all_text)
         if price_match:
-            return f"€{price_match.group(1)}/month"
+            return format_price(f"€{price_match.group(1)}", all_text)
 
         return None
 
@@ -284,9 +301,30 @@ class KamernetScraper(BaseScraper):
 
         return None
 
+    def _extract_bedrooms(self, element) -> Optional[int]:
+        """Extract number of bedrooms from listing element."""
+        all_text = element.get_text(" ", strip=True)
+
+        patterns = [
+            r"(\d+)\s*(?:bedroom|bedrooms)\b",
+            r"(\d+)\s*(?:slaapkamer|slaapkamers)\b",
+            r"(\d+)\s*(?:room|rooms)\b",
+        ]
+
+        for pattern in patterns:
+            match = re.search(pattern, all_text, re.IGNORECASE)
+            if match:
+                try:
+                    return int(match.group(1))
+                except ValueError:
+                    continue
+
+        return None
+
     def _extract_available_from(self, element) -> Optional[str]:
         """Extract availability date from listing element."""
         all_text = element.get_text()
+        date_separator = r"(?:-|–|—)"
         
         # Month names pattern
         months = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*"
@@ -302,32 +340,52 @@ class KamernetScraper(BaseScraper):
             return from_match2.group(1)
         
         # Look for date range pattern "DD Mon - DD Mon YYYY" 
-        range_match = re.search(rf"(\d+\s+{months})\s*-\s*(\d+\s+{months}\s+\d{{4}})", all_text, re.IGNORECASE)
+        range_match = re.search(
+            rf"(\d+\s+{months}(?:\s+\d{{4}})?)\s*{date_separator}\s*(\d+\s+{months}\s+\d{{4}})",
+            all_text,
+            re.IGNORECASE,
+        )
         if range_match:
-            return f"From {range_match.group(1)}"
+            return range_match.group(1)
         
         return None
 
     def _extract_rental_period(self, element) -> Optional[str]:
         """Extract rental period from listing element."""
         all_text = element.get_text()
+        available_from = self._extract_available_from(element)
+        date_separator = r"(?:-|–|—)"
+
+        if available_from and available_from.lower().startswith("from "):
+            available_from = available_from[5:].strip()
         
         # Month names pattern
         months = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*"
         
         # Look for indefinite period
         if "indefinite" in all_text.lower():
-            return "Indefinite"
+            if available_from:
+                return f"{available_from} - indefinite"
+            return "indefinite"
         
         # Look for date range pattern which indicates temporary "DD Mon - DD Mon YYYY"
-        range_match = re.search(rf"(\d+\s+{months})\s*-\s*(\d+\s+{months}\s+\d{{4}})", all_text, re.IGNORECASE)
+        range_match = re.search(
+            rf"(\d+\s+{months}(?:\s+\d{{4}})?)\s*{date_separator}\s*(\d+\s+{months}\s+\d{{4}})",
+            all_text,
+            re.IGNORECASE,
+        )
         if range_match:
             return f"{range_match.group(1)} - {range_match.group(2)}"
         
         # Look for minimum period mentions
         min_match = re.search(r"(?:minimum|min\.?)\s*(\d+)\s*(?:month|months)", all_text, re.IGNORECASE)
         if min_match:
+            if available_from:
+                return f"{available_from} - Min. {min_match.group(1)} months"
             return f"Min. {min_match.group(1)} months"
+
+        if available_from:
+            return f"{available_from} - indefinite"
         
         return None
 

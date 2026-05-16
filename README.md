@@ -14,6 +14,7 @@ A Python webscraper that monitors Dutch housing websites and sends Discord notif
 - 📍 Rich embeds with location, price, area, and images
 - ⚙️ Configurable search filters (city, price range, area)
 - 🔄 Automatic scraping at configurable intervals
+- 💾 Persistent seen-listings cache to prevent duplicate alerts after restart/crash
 - 🧩 Modular design - easily add new website scrapers
 
 ## Setup
@@ -44,6 +45,11 @@ nano .env
 Required settings:
 - `DISCORD_TOKEN`: Your bot token from step 1
 - `DISCORD_CHANNEL_ID`: The channel ID where notifications will be sent
+
+Optional multi-channel settings:
+- `DISCORD_SECONDARY_CHANNEL_ID`: Second channel for a separate scraper pipeline
+- `SECONDARY_CITIES`: Comma-separated cities for the secondary channel (default: `den-haag,rotterdam`)
+- `DISCORD_LOG_CHANNEL_ID`: Channel ID where runtime logs are forwarded
 
 ### 3. Install Dependencies
 
@@ -163,6 +169,10 @@ src/house_scraper/
 |---------------------|-------------|---------|
 | `DISCORD_TOKEN` | Discord bot token | (required) |
 | `DISCORD_CHANNEL_ID` | Channel for notifications | (required) |
+| `DISCORD_SECONDARY_CHANNEL_ID` | Channel for secondary pipeline notifications | - |
+| `SECONDARY_CITIES` | Cities for secondary pipeline (comma-separated) | den-haag,rotterdam |
+| `DISCORD_LOG_CHANNEL_ID` | Channel for forwarded bot logs | - |
+| `DISCORD_ALERT_USER_ID` | User ID to ping/DM on runtime errors | 378218220785762314 |
 | `DISCORD_GUILD_ID` | Server ID (optional) | - |
 | `SCRAPE_INTERVAL_SECONDS` | Time between scrapes | 300 |
 | `REQUEST_TIMEOUT` | HTTP request timeout | 30.0 |
@@ -172,6 +182,10 @@ src/house_scraper/
 | `MAX_PRICE` | Maximum price | - |
 | `MIN_AREA` | Minimum area (m²) | - |
 | `LOG_LEVEL` | Logging verbosity | INFO |
+| `DATA_DIR` | Directory for persistent seen-listings cache | data |
+| `SEEN_IDS_LIMIT` | Max seen IDs retained per scraper instance | 10000 |
+
+Note: if `DATA_DIR` is relative (for example `data`), it is resolved under `XDG_STATE_HOME/house-scraper/` (or `~/.local/state/house-scraper/` when `XDG_STATE_HOME` is unset). Use an absolute path if you want exact placement.
 
 ## License
 

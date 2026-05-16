@@ -6,7 +6,7 @@ import logging
 import sys
 from pathlib import Path
 
-from house_scraper.bot import run_bot
+from house_scraper.bot import ScraperPipeline, normalize_city_query, run_bot
 from house_scraper.config import Settings, create_env_template, get_settings
 from house_scraper.scrapers import BaseScraper, KamernetScraper, ParariusScraper
 
@@ -27,23 +27,67 @@ def setup_logging(level: str = "INFO"):
     logging.getLogger("discord.http").setLevel(logging.WARNING)
 
 
-def get_scrapers(settings: Settings) -> list[BaseScraper]:
+def get_scrapers(settings: Settings, instance_prefix: str) -> list[BaseScraper]:
     """Initialize all scrapers."""
     return [
         ParariusScraper(
             timeout=settings.request_timeout,
             max_retries=settings.max_retries,
+            instance_name=f"{instance_prefix}-pararius",
         ),
         KamernetScraper(
             timeout=settings.request_timeout,
             max_retries=settings.max_retries,
+            instance_name=f"{instance_prefix}-kamernet",
         ),
     ]
 
 
+def parse_secondary_cities(raw_cities: str) -> list[str]:
+    """Parse comma-separated city list for secondary pipeline."""
+    if not raw_cities:
+        return []
+
+    normalized: list[str] = []
+    for city in raw_cities.split(","):
+        city_value = normalize_city_query(city)
+        if city_value and city_value not in normalized:
+            normalized.append(city_value)
+    return normalized
+
+
+def get_pipelines(settings: Settings) -> list[ScraperPipeline]:
+    """Build scrape pipelines for all configured channels."""
+    primary_cities = [normalize_city_query(settings.default_city)] if settings.default_city else [""]
+    pipelines = [
+        ScraperPipeline(
+            name="primary",
+            channel_id=settings.discord_channel_id,
+            scrapers=get_scrapers(settings, instance_prefix="primary"),
+            cities=primary_cities,
+        )
+    ]
+
+    if settings.discord_secondary_channel_id:
+        secondary_cities = parse_secondary_cities(settings.secondary_cities)
+        if not secondary_cities:
+            secondary_cities = ["den-haag", "rotterdam"]
+
+        pipelines.append(
+            ScraperPipeline(
+                name="secondary",
+                channel_id=settings.discord_secondary_channel_id,
+                scrapers=get_scrapers(settings, instance_prefix="secondary"),
+                cities=secondary_cities,
+            )
+        )
+
+    return pipelines
+
+
 async def run_once(settings: Settings):
     """Run scrapers once and print results (for testing)."""
-    scrapers = get_scrapers(settings)
+    scrapers = get_scrapers(settings, instance_prefix="test")
 
     search_params = {}
     if settings.default_city:
@@ -75,10 +119,10 @@ async def run_once(settings: Settings):
                 print(f"   Price: {listing.price}")
                 if listing.area:
                     print(f"   Area: {listing.area}")
+                if listing.bedrooms is not None:
+                    print(f"   Bedrooms: {listing.bedrooms}")
                 if listing.rental_period:
                     print(f"   Rental Period: {listing.rental_period}")
-                if listing.available_from:
-                    print(f"   Available: {listing.available_from}")
                 distance = listing.distance_to_campus
                 if distance is not None:
                     print(f"   Distance to TU Delft: {distance} km")
@@ -210,10 +254,10 @@ Examples:
         sys.exit(1)
 
     logger.info("Starting housing bot...")
-    scrapers = get_scrapers(settings)
+    pipelines = get_pipelines(settings)
 
     try:
-        asyncio.run(run_bot(settings, scrapers))
+        asyncio.run(run_bot(settings, pipelines))
     except KeyboardInterrupt:
         logger.info("Shutting down...")
     except Exception as e:

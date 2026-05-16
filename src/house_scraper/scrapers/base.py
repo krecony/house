@@ -41,7 +41,7 @@ class BaseScraper(ABC):
             "image/avif,image/webp,image/apng,*/*;q=0.8"
         ),
         "Accept-Language": "en-US,en;q=0.9,nl;q=0.8",
-        "Accept-Encoding": "gzip, deflate, br",
+        "Accept-Encoding": "gzip, deflate",
         "DNT": "1",
         "Connection": "keep-alive",
         "Upgrade-Insecure-Requests": "1",
@@ -58,6 +58,7 @@ class BaseScraper(ABC):
         max_retries: int = 3,
         retry_delay: float = 5.0,
         headers: Optional[dict] = None,
+        instance_name: Optional[str] = None,
     ):
         """
         Initialize the scraper.
@@ -72,7 +73,13 @@ class BaseScraper(ABC):
         self.max_retries = max_retries
         self.retry_delay = retry_delay
         self.headers = {**self.DEFAULT_HEADERS, **(headers or {})}
+        self.instance_name = instance_name or self.name
         self._seen_ids: set[str] = set()
+
+    @property
+    def log_prefix(self) -> str:
+        """Logging prefix identifying scraper source and instance."""
+        return f"[{self.name}:{self.instance_name}]"
 
     @abstractmethod
     def get_search_url(self, **kwargs) -> str:
@@ -143,22 +150,22 @@ class BaseScraper(ABC):
 
             except httpx.HTTPStatusError as e:
                 logger.warning(
-                    f"[{self.name}] HTTP error {e.response.status_code} "
+                    f"{self.log_prefix} HTTP error {e.response.status_code} "
                     f"fetching {url} (attempt {attempt + 1}/{self.max_retries})"
                 )
             except httpx.RequestError as e:
                 logger.warning(
-                    f"[{self.name}] Request error fetching {url}: {e} "
+                    f"{self.log_prefix} Request error fetching {url}: {e} "
                     f"(attempt {attempt + 1}/{self.max_retries})"
                 )
             except Exception as e:
-                logger.error(f"[{self.name}] Unexpected error fetching {url}: {e}")
+                logger.error(f"{self.log_prefix} Unexpected error fetching {url}: {e}")
                 return None
 
             if attempt < self.max_retries - 1:
                 await asyncio.sleep(self.retry_delay)
 
-        logger.error(f"[{self.name}] Failed to fetch {url} after {self.max_retries} attempts")
+        logger.error(f"{self.log_prefix} Failed to fetch {url} after {self.max_retries} attempts")
         return None
 
     async def scrape(self, **kwargs) -> list[HousingListing]:
@@ -172,7 +179,7 @@ class BaseScraper(ABC):
             List of new HousingListing objects (not seen before)
         """
         url = self.get_search_url(**kwargs)
-        logger.info(f"[{self.name}] Scraping {url}")
+        logger.info(f"{self.log_prefix} Scraping {url}")
 
         html = await self.fetch_page(url)
         if not html:
@@ -189,7 +196,7 @@ class BaseScraper(ABC):
                 new_listings.append(listing)
 
         logger.info(
-            f"[{self.name}] Found {len(listings)} listings, "
+            f"{self.log_prefix} Found {len(listings)} listings, "
             f"{len(new_listings)} are new"
         )
         return new_listings
@@ -201,3 +208,7 @@ class BaseScraper(ABC):
     def mark_as_seen(self, listing_ids: set[str]):
         """Mark listing IDs as already seen."""
         self._seen_ids.update(listing_ids)
+
+    def get_seen_ids(self) -> set[str]:
+        """Get currently tracked seen listing IDs."""
+        return set(self._seen_ids)

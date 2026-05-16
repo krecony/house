@@ -23,6 +23,81 @@ class ParariusScraper(BaseScraper):
     # Rate limiting for detail page fetches
     detail_fetch_delay = 0.5  # seconds between detail page fetches
 
+    def _format_price(self, amount_text: str, context_text: str = "") -> str:
+        """Format price as €X/m (incl.) or €X/m (excl.)."""
+        amount_match = re.search(r"([\d][\d.,]*)", amount_text)
+        if not amount_match:
+            return amount_text.strip()
+
+        amount = amount_match.group(1)
+        context_lower = context_text.lower()
+        status = "excl." if any(token in context_lower for token in ["excluding", "excl"]) else "incl."
+        return f"€{amount}/m ({status})"
+
+    def _extract_city_from_url(self, url: str) -> Optional[str]:
+        """Extract city name from Pararius listing URL."""
+        match = re.search(r"/[^/]+-for-rent/([^/]+)/", url)
+        if not match:
+            return None
+        return match.group(1).replace("-", " ").title()
+
+    def _extract_street_from_url(self, url: str) -> Optional[str]:
+        """Extract street slug from Pararius listing URL."""
+        match = re.search(r"/[^/]+-for-rent/[^/]+/[^/]+/([^/?]+)", url)
+        if not match:
+            return None
+        return match.group(1).replace("-", " ").title()
+
+    def _extract_city_from_location(self, location: Optional[str]) -> Optional[str]:
+        """Extract clean city name from location text."""
+        if not location:
+            return None
+
+        clean_location = re.sub(r"\([^)]*\)", "", location)
+        clean_location = re.sub(r"\b\d{4}\s?[A-Za-z]{2}\b", "", clean_location)
+        clean_location = re.sub(r"\s+", " ", clean_location).strip(" ,")
+        if not clean_location:
+            return None
+
+        parts = [part.strip() for part in clean_location.split(",") if part.strip()]
+        return parts[-1] if parts else clean_location
+
+    def _build_kamernet_style_title(
+        self,
+        title: str,
+        property_type: Optional[str],
+        location: Optional[str],
+        url: str,
+    ) -> str:
+        """Build title in style: {Type} on {Street}, {City}."""
+        inferred_type = property_type
+        if not inferred_type:
+            title_match = re.match(r"^(Room|Studio|Apartment|Flat|House)\b", title, re.IGNORECASE)
+            if title_match:
+                inferred_type = title_match.group(1).title()
+            else:
+                url_match = re.search(r"/([^/]+)-for-rent/", url)
+                if url_match:
+                    inferred_type = url_match.group(1).replace("-", " ").title()
+
+        listing_type = inferred_type or "Room"
+        street = title.strip()
+
+        street = re.sub(r"^(Room|Studio|Apartment|Flat|House)\s+", "", street, flags=re.IGNORECASE)
+
+        street = re.sub(r"\([^)]*\)", "", street)
+        street = re.sub(r"\b\d{4}\s?[A-Za-z]{2}\b", "", street)
+        street = re.sub(r"\s+", " ", street).strip(" ,-:")
+
+        if not street:
+            street = self._extract_street_from_url(url) or "Unknown street"
+
+        city = self._extract_city_from_location(location) or self._extract_city_from_url(url)
+        if city:
+            return f"{listing_type} on {street}, {city}"
+
+        return f"{listing_type} on {street}"
+
     def get_search_url(
         self,
         city: str = "",
@@ -87,17 +162,17 @@ class ParariusScraper(BaseScraper):
             # Try alternative selectors
             listing_elements = soup.select("[class*='listing-search-item']")
 
-        logger.info(f"[{self.name}] Found {len(listing_elements)} listing elements on page")
+        logger.info(f"{self.log_prefix} Found {len(listing_elements)} listing elements on page")
         
         # Debug: log page info if no listings found
         if not listing_elements:
             title = soup.select_one("title")
             title_text = title.get_text(strip=True) if title else "No title"
-            logger.warning(f"[{self.name}] Page title: {title_text}")
+            logger.warning(f"{self.log_prefix} Page title: {title_text}")
             # Check for common blocking indicators
             body_text = soup.get_text()[:500]
             if "captcha" in body_text.lower() or "robot" in body_text.lower():
-                logger.warning(f"[{self.name}] Possible bot detection/captcha page")
+                logger.warning(f"{self.log_prefix} Possible bot detection/captcha page")
 
         for element in listing_elements:
             try:
@@ -153,6 +228,17 @@ class ParariusScraper(BaseScraper):
         # Extract location
         location = self._extract_location(element)
 
+        # Extract property type
+        property_type = self._extract_property_type(element)
+
+        # Build consistent title format
+        title = self._build_kamernet_style_title(
+            title=title,
+            property_type=property_type,
+            location=location,
+            url=url,
+        )
+
         # Extract price
         price = self._extract_price(element)
 
@@ -162,20 +248,17 @@ class ParariusScraper(BaseScraper):
         # Extract image
         image_url = self._extract_image(element)
 
-        # Extract property type
-        property_type = self._extract_property_type(element)
-
         # Extract bedrooms
         bedrooms = self._extract_bedrooms(element)
 
         # Extract rental period
-        rental_period = self._extract_rental_period(element)
+        rental_period = self._compose_rental_period(
+            available_from=self._extract_available_from(element),
+            rental_period=self._extract_rental_period(element),
+        )
 
         # Extract furnished status
         furnished = self._extract_furnished(element)
-
-        # Extract available from
-        available_from = self._extract_available_from(element)
 
         return HousingListing(
             id=listing_id,
@@ -190,8 +273,31 @@ class ParariusScraper(BaseScraper):
             bedrooms=bedrooms,
             rental_period=rental_period,
             furnished=furnished,
-            available_from=available_from,
         )
+
+    def _compose_rental_period(
+        self,
+        available_from: Optional[str],
+        rental_period: Optional[str],
+    ) -> Optional[str]:
+        """Merge start date and rental period into a single rental_period value."""
+        start = available_from.strip() if available_from else None
+        period = rental_period.strip() if rental_period else None
+
+        if start and period:
+            if "-" in period:
+                return period
+            if period.lower() == "indefinite":
+                return f"{start} - indefinite"
+            return f"{start} - {period}"
+
+        if period:
+            return period
+
+        if start:
+            return start
+
+        return None
 
     def _title_from_url(self, url: str) -> str:
         """Generate a readable title from URL slug."""
@@ -223,6 +329,7 @@ class ParariusScraper(BaseScraper):
     def _extract_price(self, element) -> Optional[str]:
         """Extract price from listing element."""
         selectors = [
+            "span.listing-search-item__price-main",
             "div.listing-search-item__price",
             "[class*='listing-search-item__price']",
             ".price",
@@ -235,7 +342,14 @@ class ParariusScraper(BaseScraper):
                 price_text = price_elem.get_text(strip=True)
                 # Clean up price text
                 price_text = re.sub(r"\s+", " ", price_text)
-                return price_text
+                if "€" in price_text:
+                    context_text = element.get_text(" ", strip=True)
+                    return self._format_price(price_text, context_text)
+
+        all_text = element.get_text(" ", strip=True)
+        price_match = re.search(r"€\s*([\d][\d.,]*)", all_text)
+        if price_match:
+            return self._format_price(price_match.group(1), all_text)
 
         return None
 
@@ -423,14 +537,19 @@ class ParariusScraper(BaseScraper):
             return listing
         
         soup = BeautifulSoup(html, "lxml")
+
+        detail_price = self._extract_detail_price(soup)
+        if detail_price:
+            listing.price = detail_price
         
-        # Extract availability from detail page
-        if not listing.available_from:
-            listing.available_from = self._extract_detail_available_from(soup)
-        
-        # Extract rental period from detail page
-        if not listing.rental_period:
-            listing.rental_period = self._extract_detail_rental_period(soup)
+        detail_available_from = self._extract_detail_available_from(soup)
+        detail_rental_period = self._extract_detail_rental_period(soup)
+
+        if detail_available_from or detail_rental_period:
+            listing.rental_period = self._compose_rental_period(
+                available_from=detail_available_from,
+                rental_period=detail_rental_period,
+            )
         
         return listing
 
@@ -489,24 +608,45 @@ class ParariusScraper(BaseScraper):
         # If no explicit contract info found, default to Indefinite (most common in NL)
         return "Indefinite"
 
+    def _extract_detail_price(self, soup: BeautifulSoup) -> Optional[str]:
+        """Extract and format detail-page price in Kamernet style."""
+        summary = soup.select_one(".listing-detail-summary__price")
+        if summary:
+            summary_text = summary.get_text(" ", strip=True)
+            price_match = re.search(r"€\s*([\d][\d.,]*)", summary_text)
+            if price_match:
+                return self._format_price(price_match.group(1), summary_text)
+
+        spec = soup.select_one("section#price-specification")
+        if spec:
+            for term, status in [
+                ("rent (excluding bills)", "excluding"),
+                ("rent (all bills included)", "included"),
+            ]:
+                term_elem = spec.find("dt", string=re.compile(rf"^{re.escape(term)}$", re.IGNORECASE))
+                if term_elem:
+                    value_elem = term_elem.find_next_sibling("dd")
+                    if value_elem:
+                        value_text = value_elem.get_text(" ", strip=True)
+                        return self._format_price(value_text, status)
+
+        return None
+
     async def scrape(self, **kwargs) -> list[HousingListing]:
         """
         Perform the scraping and return new listings.
         
         Fetches detail pages to get availability information.
         """
-        # Call parent scrape to get basic listings
-        from house_scraper.scrapers.base import BaseScraper
-        
         url = self.get_search_url(**kwargs)
-        logger.info(f"[{self.name}] Scraping {url}")
+        logger.info(f"{self.log_prefix} Scraping {url}")
 
         html = await self.fetch_page(url)
         if not html:
-            logger.warning(f"[{self.name}] Failed to fetch page")
+            logger.warning(f"{self.log_prefix} Failed to fetch page")
             return []
 
-        logger.info(f"[{self.name}] Fetched {len(html)} bytes")
+        logger.info(f"{self.log_prefix} Fetched {len(html)} bytes")
         soup = BeautifulSoup(html, "lxml")
         listings = self.parse_listings(soup)
 
@@ -518,13 +658,13 @@ class ParariusScraper(BaseScraper):
                 new_listings.append(listing)
 
         logger.info(
-            f"[{self.name}] Found {len(listings)} listings, "
+            f"{self.log_prefix} Found {len(listings)} listings, "
             f"{len(new_listings)} are new"
         )
         
         # Enrich new listings with detail page info
         if new_listings:
-            logger.info(f"[{self.name}] Fetching details for {len(new_listings)} listings...")
+            logger.info(f"{self.log_prefix} Fetching details for {len(new_listings)} listings...")
             enriched = []
             for listing in new_listings:
                 enriched_listing = await self.enrich_listing(listing)

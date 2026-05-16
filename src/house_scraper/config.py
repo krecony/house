@@ -21,6 +21,18 @@ class Settings(BaseSettings):
     discord_channel_id: int = Field(
         default=0, description="Discord channel ID for notifications"
     )
+    discord_secondary_channel_id: Optional[int] = Field(
+        default=None,
+        description="Discord channel ID for secondary notifications (optional)",
+    )
+    discord_log_channel_id: Optional[int] = Field(
+        default=None,
+        description="Discord channel ID for log messages (optional)",
+    )
+    discord_alert_user_id: Optional[int] = Field(
+        default=378218220785762314,
+        description="Discord user ID to mention on critical runtime errors",
+    )
     discord_guild_id: Optional[int] = Field(
         default=None, description="Discord guild/server ID (optional)"
     )
@@ -36,6 +48,10 @@ class Settings(BaseSettings):
 
     # Search filters (optional defaults)
     default_city: str = Field(default="", description="Default city to search")
+    secondary_cities: str = Field(
+        default="den-haag,rotterdam",
+        description="Comma-separated list of cities for secondary channel",
+    )
     min_price: Optional[int] = Field(default=None, description="Minimum price filter")
     max_price: Optional[int] = Field(default=None, description="Maximum price filter")
     min_area: Optional[int] = Field(default=None, description="Minimum area in m²")
@@ -48,8 +64,23 @@ class Settings(BaseSettings):
     data_dir: str = Field(
         default="data", description="Directory for storing seen listings"
     )
+    seen_ids_limit: int = Field(
+        default=10000,
+        ge=100,
+        description="Maximum number of seen listing IDs kept per scraper instance",
+    )
 
-    @field_validator("discord_guild_id", "min_price", "max_price", "min_area", "min_bedrooms", mode="before")
+    @field_validator(
+        "discord_secondary_channel_id",
+        "discord_log_channel_id",
+        "discord_alert_user_id",
+        "discord_guild_id",
+        "min_price",
+        "max_price",
+        "min_area",
+        "min_bedrooms",
+        mode="before",
+    )
     @classmethod
     def empty_string_to_none(cls, v):
         """Convert empty strings to None for optional int fields."""
@@ -67,6 +98,10 @@ def get_settings() -> Settings:
 ENV_TEMPLATE = """# Discord Configuration
 DISCORD_TOKEN=your_discord_bot_token_here
 DISCORD_CHANNEL_ID=your_channel_id_here
+DISCORD_SECONDARY_CHANNEL_ID=
+SECONDARY_CITIES=den-haag,rotterdam
+DISCORD_LOG_CHANNEL_ID=
+DISCORD_ALERT_USER_ID=378218220785762314
 DISCORD_GUILD_ID=your_guild_id_here
 
 # Scraping Configuration
@@ -76,6 +111,7 @@ MAX_RETRIES=3
 
 # Search Filters (optional)
 DEFAULT_CITY=amsterdam
+SECONDARY_CITIES=den-haag,rotterdam
 MIN_PRICE=
 MAX_PRICE=2000
 MIN_AREA=
@@ -85,6 +121,7 @@ LOG_LEVEL=INFO
 
 # Data Storage
 DATA_DIR=data
+SEEN_IDS_LIMIT=10000
 """
 
 

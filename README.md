@@ -11,6 +11,7 @@ A Python webscraper that monitors Dutch housing websites and sends Discord notif
 
 - 🏠 Monitors multiple housing websites for new listings
 - 🤖 Discord bot integration for real-time notifications
+- 🏷️ Per-member alert filters with personal Discord mentions
 - 📍 Rich embeds with location, price, area, and images
 - ⚙️ Configurable search filters (city, price range, area)
 - 🔄 Automatic scraping at configurable intervals
@@ -104,7 +105,24 @@ Once the bot is running, use these commands in Discord:
 | `!house scrape` | Manually trigger a scrape |
 | `!house start` | Start automatic scraping |
 | `!house stop` | Stop automatic scraping |
+| `!house filters` | Open your personal filter panel for the current channel |
 | `!house help_house` | Show available commands |
+
+### Personal Alert Filters
+
+Each person in a Discord channel can keep their own alert preferences.
+
+- Run `!house filters` in the channel you want to customize.
+- Use the dropdowns to choose housing type, city, and furnishing preference.
+- Use the shared location dropdown for built-in landmarks like `Rotterdam Blaak`, `TU Delft`, and `Rotterdam Business School`.
+- Use `Search locations` to find one of the shared landmarks from a text field.
+- Use `Add location` to create a new global landmark from either an address or pasted coordinates like `51.9176, 4.4867`.
+- Use `Edit numeric filters` to set `max price`, `min area`, `min bedrooms`, `max price/room`, and `max price/bedroom`.
+- Use `Set distance radius` to define how far a listing may be from the selected landmark.
+- Radius matching is straight-line distance in kilometers, which is fast and free to run.
+- For map picking, the lightweight workflow is to drop a pin in OpenStreetMap or Google Maps and paste the coordinates into `Add location`.
+- When a new listing matches your saved filters, the bot tags only you and the other matching people.
+- If you clear all filters, you stop getting tagged while the channel still receives the listing feed.
 
 ## Adding New Scrapers
 
